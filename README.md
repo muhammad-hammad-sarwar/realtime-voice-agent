@@ -1,326 +1,327 @@
-# 🎙️ Real-Time Voice Assistant
+# Real-Time Voice Assistant
 
-A low-latency, real-time voice agent built with **FastAPI**, **Deepgram**, and **Gemini** — capable of streaming speech-to-text, intelligent turn detection, and LLM-powered responses.
-
-> Built from scratch. Learned in public. Still being refined.
+A low-latency, real-time voice agent built with FastAPI, Deepgram, and Gemini.  
+It handles streaming speech-to-text, turn detection, and LLM-based responses with a modular pipeline design.
 
 ---
 
-## 📍 Project Status
+## Project Status
 
-**Current Phase:** Core pipeline stable — turn detection working, memory layer in progress.
+**Current Phase:** Core pipeline stable. Turn detection working. Memory layer in progress.
 
 ```
-Audio Input ──► Deepgram STT ──► TurnManager ──► LLM Call
-                                      │
-                               (debounce + EOT)
+Audio Input → Deepgram STT → TurnManager → LLM Call
 ```
 
 ---
 
-## 🧠 What This Project Is
+## System Overview
 
-A voice agent that:
+The system processes real-time voice input into LLM responses using a streaming architecture:
 
-- Accepts real-time audio over WebSocket
-- Transcribes speech using **Deepgram Nova (flux-general-en)**
-- Detects when the user has finished speaking (not just silence — proper turn boundaries)
-- Calls a **Gemini** LLM with the user's utterance
-- Eventually: streams the response back, handles interruptions, and maintains conversation memory
+- WebSocket-based audio ingestion
+- Deepgram streaming transcription (Nova / flux-general-en)
+- Debounce-based turn detection (TurnManager)
+- Gemini LLM for response generation
 
-The goal is to replicate the feel of **GPT-4o voice mode** — low latency, natural interruption, and coherent multi-turn memory — but built from the ground up with full control over every layer.
+Goal: replicate GPT-4o style voice interaction with low latency and controlled state transitions.
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 
-### Current (Working)
-
-```
-Client (Browser/Mic)
-        │
-        ▼ WebSocket (raw audio bytes)
-FastAPI Server (/ws/audio)
-        │
-        ▼
-Deepgram ASR (streaming)
-        │  Update / EndOfTurn / TurnResumed events
-        ▼
-TurnManager
-        │  debounce + silence confirmation
-        ▼
-LLM Call (Gemini)
-```
-
-### Target (What's Being Built)
+### Current Flow
 
 ```
-Client (Browser/Mic)
-        │
-        ▼ WebSocket (raw audio bytes)
-FastAPI Server
-        │
-        ▼
-Deepgram ASR (streaming)
-        │
-        ▼
-TurnManager          ◄──── interruption signal
-        │
-        ▼
-SessionManager       ◄──── conversation memory (bounded)
-        │
-        ▼
-Context Builder      ◄──── summary + last N turns
-        │
-        ▼
-Gemini LLM (streaming response)
-        │
-        ▼
-TTS Output (planned)
+Client (Browser / Microphone)
+        ↓
+WebSocket Server (FastAPI)
+        ↓
+Deepgram Streaming ASR
+        ↓
+TurnManager (debounce + EOT detection)
+        ↓
+Gemini LLM
+```
+
+### Target Flow
+
+```
+Client
+  ↓
+WebSocket Server
+  ↓
+Deepgram ASR
+  ↓
+TurnManager ← interruption signals
+  ↓
+SessionManager ← conversation memory
+  ↓
+Context Builder ← summarization + windowing
+  ↓
+Gemini LLM (streaming)
+  ↓
+TTS Layer (planned)
 ```
 
 ---
 
-## ✅ What's Working
+## Completed Features
 
-| Feature                                   | Status   |
-| ----------------------------------------- | -------- |
-| WebSocket audio ingestion                 | ✅ Done  |
-| Deepgram streaming transcription          | ✅ Done  |
-| Real-time partial updates (`[UPDATE]`)    | ✅ Done  |
-| EndOfTurn + TurnResumed event handling    | ✅ Done  |
-| Debounce-based turn detection             | ✅ Done  |
-| Single LLM trigger per turn               | ✅ Done  |
-| Correct transcript overwrite (not append) | ✅ Fixed |
-
----
-
-## 🐛 Known Bugs (Active)
-
-These are real, observed bugs — not theoretical:
-
-### 1. Premature LLM trigger on micro-pauses
-
-**Symptom:** LLM fires mid-sentence when user pauses to think or breathe.  
-**Root cause:** Silence threshold too aggressive. No distinction between intra-sentence pause vs end-of-thought.
-
-### 2. Context loss on speech resumption
-
-**Symptom:** When user pauses and resumes, earlier speech is effectively disconnected from the new turn.  
-**Root cause:** `self.transcript = ""` was being called too early, wiping in-progress state.
-
-### 3. Short utterance false triggers
-
-**Symptom:** Single words like `"and"`, `"because"`, `"okay"` become standalone LLM calls.  
-**Root cause:** No minimum length gate before emitting final turn.
-
-### 4. No session memory layer
-
-**Symptom:** Every LLM call is stateless — no awareness of previous turns.  
-**Root cause:** `SessionManager` not yet implemented. TurnManager is doing too many jobs.
-
-### 5. Buffer pollution from ASR partials
-
-**Symptom:** If `session_buffer` is appended during updates, it accumulates partial/repeated fragments.  
-**Root cause:** Buffer writes must only happen inside `emit_final_turn()`, never during live updates.
-
-### 6. Overlapping debounce tasks
-
-**Symptom:** Multiple `[EOT received] scheduling check` logs stacking while speech continues.  
-**Root cause:** New tasks created before old ones are fully cancelled (asyncio cancel is cooperative, not instant).
+| Feature                          | Status |
+| -------------------------------- | ------ |
+| WebSocket audio ingestion        | Done   |
+| Deepgram streaming transcription | Done   |
+| Real-time partial updates        | Done   |
+| EndOfTurn / Resume handling      | Done   |
+| Debounce-based turn detection    | Done   |
+| Single LLM call per turn         | Done   |
+| Transcript overwrite correctness | Fixed  |
 
 ---
 
-## 🔧 Bug Fix Plan (Priority Order)
+## Known Issues
 
-```
-Phase 1 — Stabilize turn detection
-├── Increase debounce to 2000–2500ms
-├── Add minimum word count gate (< 3 words → skip)
-└── Add cooldown after emit (~1s)
+### 1. Premature LLM Triggering
 
-Phase 2 — Fix memory writes
-├── Remove all buffer appends from on_resume() and schedule_end_check()
-└── Only write to session_buffer inside emit_final_turn()
+LLM fires during short pauses instead of true turn completion.
 
-Phase 3 — Introduce SessionManager
-├── session.messages = [] (final turns only)
-├── session.summary = "" (compressed old context)
-└── Pass last 5–6 turns + summary to LLM
-
-Phase 4 — Add summarization
-├── When messages > 12, compress old ones
-└── Keep context window bounded (cost control)
-
-Phase 5 — Interruption handling
-├── Detect new speech during LLM response
-└── Cancel LLM mid-stream, restart turn
-```
+Root cause: Silence threshold treats hesitation as completion.
 
 ---
 
-## 🧩 Core Module: TurnManager
+### 2. Context Loss on Resume
 
-**Responsibility:** Detect when the user has finished speaking. Nothing else.
+Paused speech is treated as a new turn.
 
-```
-on_update(text)      → overwrite transcript, reset debounce timer
-on_end_of_turn()     → schedule silence check
-on_resume()          → cancel pending check
-emit_final_turn()    → push to session buffer, trigger callback
-```
-
-**Rules TurnManager must follow:**
-
-- Never store long-term memory
-- Never call LLM directly
-- Never append during streaming updates
-- Only fire callback when turn is confirmed complete
+Root cause: Transcript state reset happens too early.
 
 ---
 
-## 🧩 Planned Module: SessionManager
+### 3. Short Utterance Triggers
 
-**Responsibility:** Maintain bounded conversation memory across turns.
+Single words trigger unnecessary LLM calls.
+
+Root cause: No minimum word/token threshold.
+
+---
+
+### 4. Missing Session Memory
+
+Each LLM call is stateless.
+
+Root cause: SessionManager not implemented; TurnManager handles too much logic.
+
+---
+
+### 5. ASR Buffer Pollution
+
+Partial transcription updates accumulate incorrectly.
+
+Root cause: Streaming updates are appended instead of overwritten.
+
+---
+
+### 6. Overlapping Debounce Tasks
+
+Multiple debounce timers execute concurrently.
+
+Root cause: Async cancellation is not fully synchronized.
+
+---
+
+## Fix Plan
+
+### Phase 1: Turn Stability
+
+- Increase debounce window to 2–2.5 seconds
+- Add minimum word threshold (< 3 words ignored)
+- Add cooldown after each finalized turn
+
+---
+
+### Phase 2: Buffer Correction
+
+- Store only final transcripts
+- Remove all intermediate buffer mutations
+- Write only in final emit function
+
+---
+
+### Phase 3: Session Layer
+
+- Introduce SessionManager
+- Maintain bounded message history (last 5–6 turns)
+- Add optional summary of older context
+
+---
+
+### Phase 4: Context Control
+
+- Summarize old messages when threshold exceeded
+- Prevent unbounded token growth
+
+---
+
+### Phase 5: Interruption Handling
+
+- Detect speech during LLM streaming
+- Cancel active generation
+- Restart turn processing
+
+---
+
+## Core Modules
+
+### TurnManager
+
+Responsible only for detecting turn boundaries.
+
+Responsibilities:
+
+- Handle debounce logic
+- Detect end-of-speech
+- Emit finalized transcript
+
+Must NOT:
+
+- Store long-term memory
+- Call LLM directly
+- Append streaming updates
+
+---
+
+### SessionManager (Planned)
+
+Responsible for conversation state.
+
+Structure:
 
 ```python
 session = {
-    "messages": [],   # last 5–6 final turns
-    "summary": ""     # compressed older context
+    "messages": [],  # last N turns
+    "summary": ""    # compressed older context
 }
 ```
 
-**LLM receives:**
+LLM input:
 
-```
-system prompt
-+ compressed summary (old context)
-+ last N user/assistant turns
-```
-
-**Never receives:**
-
-- Raw streaming updates
-- Partial ASR fragments
-- Full unbounded history
+- System prompt
+- Summary (compressed history)
+- Last N turns
 
 ---
 
-## 💡 Key Lessons Learned (The Hard Way)
+## Key Lessons
 
-**1. Silence ≠ end of thought**  
-Humans pause mid-sentence constantly. A 0.5s gap doesn't mean the user is done. GPT voice mode uses state + confidence gating, not just timing.
+### 1. Silence is not intent
 
-**2. Deepgram sends evolving guesses, not final text**  
-Each `[UPDATE]` is Deepgram's current best guess — it gets revised. Only the transcript at `EndOfTurn` should be treated as stable. Never append updates.
+Pauses do not equal completion. Turn detection must combine timing + state.
 
-**3. asyncio cancel is cooperative**  
-`task.cancel()` sends a signal — it doesn't stop execution instantly. The task will only stop at the next `await` point. Logs can make it look like old tasks ran after cancellation.
+### 2. ASR output is unstable
 
-**4. TurnManager should be stateless about memory**  
-It knows about timing. It knows about silence. It does not know about users, sessions, or LLMs. Mixing these responsibilities is what caused most of the bugs in this project.
+Streaming transcripts are guesses. Only final events are reliable.
 
-**5. Token cost compounds fast**  
-Sending full transcript history on every turn is not memory — it's a bill. Sliding window + summary is how real systems stay bounded.
+### 3. Async cancellation is cooperative
+
+Tasks are not instantly killed; they stop at await points.
+
+### 4. Separation of concerns matters
+
+Turn detection, memory, and LLM logic must remain isolated.
+
+### 5. Token usage scales quickly
+
+Full history per request is not scalable; compression is required.
 
 ---
 
-## 🚀 Roadmap
+## Roadmap
 
-### Now (In Progress)
+### Now
 
-- [ ] Fix session buffer — only write in `emit_final_turn()`
-- [ ] Add minimum utterance length filter
-- [ ] Implement real Gemini call (non-streaming first)
+- Fix buffer write logic
+- Add minimum utterance filter
+- Stabilize Gemini call
 
 ### Next
 
-- [ ] Build `SessionManager` with bounded message window
-- [ ] Add compressed summary for older context
-- [ ] Pass structured history to Gemini
+- Implement SessionManager
+- Add bounded memory window
+- Introduce summarization layer
 
 ### Later
 
-- [ ] Interruption handling — cancel LLM if user speaks mid-response
-- [ ] Streaming LLM output back to client
-- [ ] TTS layer for voice responses
-- [ ] State machine: `USER_SPEAKING → USER_PAUSED → LLM_SPEAKING → INTERRUPTED`
+- Streaming LLM responses
+- Interrupt-driven cancellation
+- TTS integration
 
-### Eventually
+### Future
 
-- [ ] VAD (Voice Activity Detection) as pre-filter
-- [ ] Semantic endpointing (not just silence-based)
-- [ ] Multi-turn memory with long-term user context
-
----
-
-## 🛠️ Tech Stack
-
-| Layer         | Technology                        |
-| ------------- | --------------------------------- |
-| Backend       | FastAPI (Python)                  |
-| ASR           | Deepgram Nova (`flux-general-en`) |
-| LLM           | Google Gemini                     |
-| Transport     | WebSocket                         |
-| Async runtime | asyncio                           |
-| Environment   | dotenv                            |
+- Voice activity detection (VAD)
+- Semantic turn detection
+- Long-term user memory
 
 ---
 
-## 📁 Project Structure
+## Tech Stack
+
+- FastAPI (backend)
+- Deepgram Nova (ASR)
+- Gemini (LLM)
+- WebSockets (transport)
+- asyncio (concurrency)
+- dotenv (configuration)
+
+---
+
+## Project Structure
 
 ```
 backend/
 ├── app/
-│   ├── main.py              # FastAPI app + WebSocket handler
+│   ├── main.py
 │   └── core/
-│       ├── turn_manager.py  # Speech turn detection logic
-│       └── session.py       # (planned) Conversation memory
+│       ├── turn_manager.py
+│       └── session.py
 ├── .env
 └── requirements.txt
 ```
 
 ---
 
-## ⚙️ Setup
+## Setup
 
 ```bash
-# Clone and install
 cd backend
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# Set env vars
 cp .env.example .env
-# Add DEEPGRAM_API and GEMINI_API keys
+# Add DEEPGRAM_API_KEY and GEMINI_API_KEY
 
-# Run
 uvicorn app.main:app --reload
 ```
 
 ---
 
-## 📊 Latency Target
+## Latency Targets
 
-| Stage                         | Current   | Target   |
-| ----------------------------- | --------- | -------- |
-| STT (Deepgram)                | ~200ms    | ~200ms   |
-| Turn detection                | ~1.5–2s   | ~1.2s    |
-| LLM first token               | TBD       | < 500ms  |
-| **Total (speech → response)** | **~2–3s** | **< 2s** |
-
----
-
-## 🧭 Mental Model (Keep This Handy)
-
-```
-Speech  →  unstable, partial, disposable
-Turn    →  clean, atomic, committed
-Session →  bounded, compressed, structured
-LLM     →  receives summary + recent turns only
-```
+| Stage           | Current | Target |
+| --------------- | ------- | ------ |
+| STT             | ~200ms  | ~200ms |
+| Turn detection  | ~1.5–2s | ~1.2s  |
+| LLM first token | TBD     | <500ms |
+| End-to-end      | ~2–3s   | <2s    |
 
 ---
 
-_This project is being built incrementally. Every bug is documented. Every fix is intentional._
+## Mental Model
+
+```
+Speech  → unstable, partial, disposable
+Turn    → stable, atomic, committed
+Session → bounded, compressed, structured
+LLM     → context-aware, not history-heavy
+```
