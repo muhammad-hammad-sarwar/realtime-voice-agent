@@ -24,7 +24,7 @@ async def websocket_audio(ws: WebSocket):
     This Function takes the transcript
     """
     await ws.accept()
-    manager = TurnManager(debounce_ms=1500)
+    manager = TurnManager(debounce_ms=2000)
 
     def handle_llm(text):
         print("CALLING LLM:", text)
