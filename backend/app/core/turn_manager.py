@@ -62,11 +62,9 @@ class TurnManager:
         self.session_buffer.append(self.transcript)
 
         if self.on_final_turn:
-            print("Why not coming in this turn?")
-            self.on_final_turn(" ".join(self.session_buffer))
+            asyncio.create_task(self.on_final_turn(" ".join(self.session_buffer)))
 
         # reset state
-        print("COMING BEFORE OR AFTER?")
         self.transcript = ""
         self.turn_active = False
         self.pending_task = None

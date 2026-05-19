@@ -19,6 +19,10 @@ export const useSocket = () => {
       console.log("Socket error:", err);
     };
 
+    socket.onmessage = (res) => {
+      console.log(res.data);
+    };
+
     socketRef.current = socket;
 
     return () => {
