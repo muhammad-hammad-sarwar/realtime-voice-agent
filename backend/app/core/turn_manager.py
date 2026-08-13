@@ -1,70 +1,82 @@
-import time
-import asyncio
+"""One-debounce, current-transcript turn boundary detector."""
+from __future__ import annotations
 
+import asyncio
+import inspect
+import time
+from collections.abc import Awaitable, Callable
+
+TurnCallback = Callable[[str], Awaitable[None] | None]
 
 class TurnManager:
-    def __init__(self, debounce_ms=2000):
-        self.session_buffer = list()
-        self.transcript = ""
-        self.last_voice_time = 0
-        self.debounce_ms = debounce_ms / 1000  # convert to seconds
+    def __init__(self, debounce_ms: int = 2000, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self.debounce_seconds = debounce_ms / 1000
+        self._clock = clock
+        self._transcript = ""
+        self._last_voice_at = 0.0
+        self._pending_task: asyncio.Task[None] | None = None
+        self._callback: TurnCallback | None = None
+        self._closed = False
 
-        self.pending_task = None
-        self.turn_active = False
+    @property
+    def transcript(self) -> str:
+        return self._transcript
 
-        # callback hook (LLM or print)
-        self.on_final_turn = None
+    @property
+    def pending_task(self) -> asyncio.Task[None] | None:
+        return self._pending_task
 
-    def set_callback(self, fn):
-        """Attach LLM / handler here"""
-        self.on_final_turn = fn
+    def set_callback(self, callback: TurnCallback) -> None:
+        self._callback = callback
 
-    def on_update(self, text: str):
-        self.transcript = text.strip()
-        self.last_voice_time = time.time()
-        self.turn_active = True
+    def on_update(self, text: str) -> None:
+        if self._closed:
+            return
+        transcript = text.strip()
+        if not transcript:
+            return
+        self._transcript = transcript
+        self._last_voice_at = self._clock()
+        self._schedule()
 
-        print("[UPDATE]", text)
+    def on_resume(self) -> None:
+        self.cancel_pending()
 
-        # user still speaking → cancel pending decision
-        self.cancel_end_check()
-        self.schedule_end_check()
+    def on_end_of_turn(self) -> None:
+        if not self._closed and self._transcript:
+            self._schedule()
 
-    def on_resume(self):
-        print("[RESUME]")
-        self.cancel_end_check()
+    def _schedule(self) -> None:
+        self.cancel_pending()
+        self._pending_task = asyncio.create_task(self._wait_and_emit())
 
-    def on_end_of_turn(self):
-        print("[EOT received] scheduling check")
-        self.schedule_end_check()
+    async def _wait_and_emit(self) -> None:
+        try:
+            await asyncio.sleep(self.debounce_seconds)
+            remaining = self.debounce_seconds - (self._clock() - self._last_voice_at)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+            transcript = self._transcript
+            if self._closed or not transcript:
+                return
+            self._transcript = ""
+            if self._callback:
+                result = self._callback(transcript)
+                if inspect.isawaitable(result):
+                    await result
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if asyncio.current_task() is self._pending_task:
+                self._pending_task = None
 
-    def schedule_end_check(self):
-        self.cancel_end_check()
+    def cancel_pending(self) -> None:
+        task, self._pending_task = self._pending_task, None
+        if task and not task.done():
+            task.cancel()
 
-        async def waiter():
-            await asyncio.sleep(self.debounce_ms)
-
-            silence_duration = time.time() - self.last_voice_time
-            # print(f"[CHECK] silence={silence_duration:.2f}s transcript='{self.transcript}'")
-
-            if silence_duration >= self.debounce_ms and self.transcript.strip():
-                self.emit_final_turn()
-        
-        self.pending_task = asyncio.create_task(waiter())
-
-    def cancel_end_check(self):
-        if self.pending_task:
-            self.pending_task.cancel()
-            self.pending_task = None
-
-    def emit_final_turn(self):
-        # print("[FINAL TURN]", self.transcript)
-        self.session_buffer.append(self.transcript)
-
-        if self.on_final_turn:
-            asyncio.create_task(self.on_final_turn(" ".join(self.session_buffer)))
-
-        # reset state
-        self.transcript = ""
-        self.turn_active = False
-        self.pending_task = None
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.cancel_pending()

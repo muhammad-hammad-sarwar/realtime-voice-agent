@@ -1,94 +1,63 @@
-import os
+"""FastAPI application and lifespan-owned shared clients."""
+from __future__ import annotations
+
 import asyncio
-from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket
+import logging
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
 from deepgram import AsyncDeepgramClient
-from deepgram.core.events import EventType
-from app.core.turn_manager import TurnManager
-from groq import Groq
-load_dotenv()
+from fastapi import FastAPI
+from groq import AsyncGroq
+from livekit import api
 
-app = FastAPI()
+from app.api.audio_ws import router
+from app.core.config import Settings, get_settings
+from app.providers.deepgram import DeepgramFlux
+from app.providers.elevenlabs import ElevenLabsOptions, ElevenLabsStream
+from app.providers.groq import GroqProvider
+from app.services.admission import AdmissionController
 
-client = Groq(api_key=os.getenv("GROQ_API"))
-dg_client = AsyncDeepgramClient(api_key=os.getenv("DEEPGRAM_API"))
-
-@app.get("/")
-def root():
-    return {"message": "Hello FastAPI 🚀"}
-
-@app.websocket("/ws/audio")
-async def websocket_audio(ws: WebSocket):
-    """
-    This Function takes the transcript
-    """
-    await ws.accept()
-    manager = TurnManager(debounce_ms=2000)
-
-    # use Async Groq
-    async def handle_llm(ws, text):
-        try:
-            stream = client.chat.completions.create(
-                messages=[
-                    {"role": "system", "content": "You are a helpful voice assistant. Please dont include words or characters that will sound weird in TTS. Only include. Dont include full stops '.' They will sound weird as well."},
-                    {"role": "user", "content": text}
-                ],
-                model="llama-3.3-70b-versatile",
-                temperature=0.5,
-                max_completion_tokens=200,
-                stream=True,
-            )
-
-            for chunk in stream:
-                chunk_output = getattr(chunk.choices[0].delta, "content", None)
-                if chunk_output:
-                    await ws.send_text(chunk_output)
-                    # print(chunk_output, end = " ")
-
-
-        except Exception as e:
-            print("LLM ERROR", e)
-
-        
-    manager.set_callback(lambda text: handle_llm(ws, text))
-    
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    app.state.settings = settings
+    app.state.admission = AdmissionController(settings)
+    app.state.sessions = set()
+    app.state.livekit_api = api.LiveKitAPI(settings.LIVEKIT_URL, settings.LIVEKIT_API_KEY.get_secret_value(),
+                                           settings.LIVEKIT_API_SECRET.get_secret_value())
+    groq_client = AsyncGroq(api_key=settings.GROQ_API_KEY.get_secret_value())
+    deepgram_client = AsyncDeepgramClient(api_key=settings.DEEPGRAM_API_KEY.get_secret_value())
+    app.state.groq_factory = lambda: GroqProvider(groq_client, settings.MODEL_NAME)
+    app.state.elevenlabs_factory = lambda: ElevenLabsStream(ElevenLabsOptions(
+        api_key=settings.ELEVENLABS_API_KEY.get_secret_value(), voice_id=settings.ELEVENLABS_VOICE_ID,
+        max_queue=settings.ELEVENLABS_MAX_QUEUE, max_size=settings.ELEVENLABS_MAX_SIZE_BYTES,
+        first_audio_timeout=settings.ELEVENLABS_FIRST_AUDIO_TIMEOUT_SECONDS,
+        message_timeout=settings.ELEVENLABS_MESSAGE_TIMEOUT_SECONDS,
+        inactivity_timeout=settings.ELEVENLABS_INACTIVITY_TIMEOUT_SECONDS))
+    flux = DeepgramFlux(deepgram_client)
+    app.state.deepgram_factory = flux.connect
     try:
-        async with dg_client.listen.v2.connect(
-            model="flux-general-en",
-            eot_threshold=0.5,
-            eot_timeout_ms=500
-        ) as connection:
-            def on_message(message):
-                event = message.get("event", "")
-                if not event:
-                    return
-                
-                if event == "Update":
-                    transcript = message.get("transcript", "")
-                    if transcript:
-                        manager.on_update(transcript)
+        yield
+    finally:
+        app.state.admission.accepting = False
+        # Existing sessions own provider/RTC cleanup; reject new work before closing them.
+        if app.state.sessions:
+            await asyncio.gather(*(session.close() for session in tuple(app.state.sessions)), return_exceptions=True)
+        await app.state.livekit_api.aclose()
+        close = getattr(groq_client, "close", None)
+        if close:
+            await close()
 
-                elif event == "EndOfTurn":
-                    manager.on_end_of_turn()
+def create_app() -> FastAPI:
+    voice_logger = logging.getLogger("voice_agent")
+    if not voice_logger.handlers:
+        voice_logger.addHandler(logging.StreamHandler())
+    app = FastAPI(lifespan=lifespan)
+    @app.get("/")
+    def root() -> dict[str, str]:
+        return {"message": "Hello FastAPI 🚀"}
+    app.include_router(router)
+    return app
 
-                elif event == "TurnResumed":
-                    manager.on_resume()
-
-            connection.on(EventType.OPEN, lambda _: print("Connection opened"))
-            connection.on(EventType.MESSAGE, on_message)
-            connection.on(EventType.CLOSE, lambda _: print("Connection closed"))
-            connection.on(EventType.ERROR, lambda error: print(f"Error: {error}"))
-
-            # Start listening and send audio data
-            listen_task = asyncio.create_task(connection.start_listening())
-            try:
-                while True:
-                    data = await ws.receive_bytes()
-                    await connection.send_media(data)
-            except:
-                pass
-            finally:
-                listen_task.cancel()
-
-    except Exception as e:
-        print("Error ❌", e)
+app = create_app()

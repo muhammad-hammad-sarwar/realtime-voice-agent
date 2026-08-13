@@ -2,19 +2,22 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 ## Getting Started
 
-First, run the development server:
+Configure the FastAPI audio WebSocket when it is served from another origin:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local
+# NEXT_PUBLIC_WS_URL=ws://localhost:3300/ws/audio
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`NEXT_PUBLIC_WS_URL` must use `ws://` or `wss://` and target `/ws/audio`. Restart or rebuild Next.js after changing it because public environment values are compiled into the browser bundle. LiveKit signaling is configured separately by the backend and delivered in `session.ready`.
+
+Then run the development server:
+
+```bash
+npm run dev -- --port 3301
+```
+
+Open [http://localhost:3301](http://localhost:3301) with your browser to see the result.
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
